@@ -224,6 +224,21 @@
         </button>
     </div>
 </form>
+
+{{-- Per-client SMTP for inquiry email. Lives OUTSIDE the main config form
+     because each row/action is its own form (can't nest forms in HTML). --}}
+@include('partials.inquiry-smtp-section', [
+    'client'   => $client,
+    'accounts' => $inquirySmtpAccounts,
+    'activeId' => $client->inquiry_smtp_account_id,
+    'routeFor' => fn(string $key, $account = null) => match ($key) {
+        'store'     => route('dashboard.widget.smtp.store'),
+        'update'    => route('dashboard.widget.smtp.update',        $account),
+        'destroy'   => route('dashboard.widget.smtp.destroy',       $account),
+        'test'      => route('dashboard.widget.smtp.test',          $account),
+        'setActive' => route('dashboard.widget.inquiry-smtp.set'),
+    },
+])
 @endsection
 
 @push('scripts')

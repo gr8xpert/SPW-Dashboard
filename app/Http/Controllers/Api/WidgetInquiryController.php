@@ -7,6 +7,8 @@ use App\Models\Client;
 use App\Models\Contact;
 use App\Models\ContactList;
 use App\Models\Inquiry;
+use App\Models\SmtpAccount;
+use App\Services\MailTransportResolver;
 use App\Services\WidgetSubscriptionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,7 +19,8 @@ use Illuminate\Support\Facades\Mail;
 class WidgetInquiryController extends Controller
 {
     public function __construct(
-        protected WidgetSubscriptionService $subscriptionService
+        protected WidgetSubscriptionService $subscriptionService,
+        protected MailTransportResolver $mailTransportResolver,
     ) {}
 
     /**
@@ -199,13 +202,11 @@ class WidgetInquiryController extends Controller
         $logoUrl = $branding['logoUrl'] ?? '';
         $websiteUrl = $branding['websiteUrl'] ?? '';
 
-        // Per-client From display name (address stays on configured MAIL_FROM_ADDRESS for SPF/DKIM)
-        $fromName = trim((string)($branding['inquiryFromName'] ?? ''));
-        $fromName = preg_replace('/[\r\n\t]+/', ' ', $fromName);
-        if ($fromName === '') {
-            $fromName = $companyName !== 'Property Widget' ? $companyName : (string) config('mail.from.name', 'Smart Property Widget');
-        }
-        $fromAddress = (string) config('mail.from.address', 'noreply@smartpropertywidget.com');
+        // Determine From address + name. Per-client SMTP account (if configured)
+        // overrides the global MAIL_FROM_ADDRESS so SPF/DKIM align with the client
+        // domain — this is the whole point of per-client SMTP (deliverability).
+        $account = $this->resolveInquirySmtpAccount($client);
+        [$fromAddress, $fromName] = $this->resolveFromHeader($account, $branding, $companyName);
 
         $name = $request->input('name');
         $email = $request->input('email');
@@ -235,7 +236,7 @@ class WidgetInquiryController extends Controller
                 'websiteUrl' => $websiteUrl,
             ]);
 
-            Mail::html($emailHtml, function ($mail) use ($ownerEmail, $ccEmails, $email, $name, $subject, $fromAddress, $fromName) {
+            $closure = function ($mail) use ($ownerEmail, $ccEmails, $email, $name, $subject, $fromAddress, $fromName) {
                 $mail->from($fromAddress, $fromName)
                      ->to($ownerEmail)
                      ->replyTo($email, $name)
@@ -243,12 +244,15 @@ class WidgetInquiryController extends Controller
                 foreach ($ccEmails as $cc) {
                     $mail->cc($cc);
                 }
-            });
+            };
+
+            $this->sendWithFallback($client, $account, $emailHtml, $closure);
 
             Log::info("Inquiry sent for {$client->domain}", [
                 'to' => $ownerEmail,
                 'cc' => $ccEmails,
                 'from' => $email,
+                'smtp_account_id' => $account?->id,
                 'property_ref' => $propertyRef,
             ]);
 
@@ -256,6 +260,7 @@ class WidgetInquiryController extends Controller
         } catch (\Exception $e) {
             Log::error("Failed to send inquiry for {$client->domain}", [
                 'error' => $e->getMessage(),
+                'smtp_account_id' => $account?->id,
             ]);
             return false;
         }
@@ -279,13 +284,10 @@ class WidgetInquiryController extends Controller
         $logoUrl = $branding['logoUrl'] ?? '';
         $websiteUrl = $branding['websiteUrl'] ?? '';
 
-        // Per-client From display name (address stays on configured MAIL_FROM_ADDRESS for SPF/DKIM)
-        $fromName = trim((string)($branding['inquiryFromName'] ?? ''));
-        $fromName = preg_replace('/[\r\n\t]+/', ' ', $fromName);
-        if ($fromName === '') {
-            $fromName = $companyName !== 'Property Widget' ? $companyName : (string) config('mail.from.name', 'Smart Property Widget');
-        }
-        $fromAddress = (string) config('mail.from.address', 'noreply@smartpropertywidget.com');
+        // Same per-client SMTP routing as the owner email — aligns From with client
+        // domain so the auto-confirm doesn't land in the visitor's spam folder either.
+        $account = $this->resolveInquirySmtpAccount($client);
+        [$fromAddress, $fromName] = $this->resolveFromHeader($account, $branding, $companyName);
 
         $name = $request->input('name');
         $propertyTitle = $request->input('property_title', 'Property');
@@ -308,14 +310,17 @@ class WidgetInquiryController extends Controller
                 'ownerEmail' => $client->owner_email,
             ]);
 
-            Mail::html($emailHtml, function ($mail) use ($userEmail, $name, $subject, $fromAddress, $fromName) {
+            $closure = function ($mail) use ($userEmail, $name, $subject, $fromAddress, $fromName) {
                 $mail->from($fromAddress, $fromName)
                      ->to($userEmail, $name)
                      ->subject($subject);
-            });
+            };
+
+            $this->sendWithFallback($client, $account, $emailHtml, $closure);
 
             Log::info("Confirmation email sent for inquiry", [
                 'to' => $userEmail,
+                'smtp_account_id' => $account?->id,
                 'property_ref' => $propertyRef,
             ]);
 
@@ -323,9 +328,89 @@ class WidgetInquiryController extends Controller
         } catch (\Exception $e) {
             Log::error("Failed to send confirmation email", [
                 'error' => $e->getMessage(),
+                'smtp_account_id' => $account?->id,
             ]);
             return false;
         }
+    }
+
+    /**
+     * Resolve the SmtpAccount this client uses for inquiry mail, or null to
+     * fall back to the global env mailer (current behaviour, preserved for
+     * every client that hasn't configured per-client SMTP).
+     */
+    protected function resolveInquirySmtpAccount(Client $client): ?SmtpAccount
+    {
+        $account = $client->inquirySmtpAccount;
+
+        // Sanity: only use accounts marked for inquiry use. Prevents accidentally
+        // sending an inquiry through a campaign-only relay that may rate-limit.
+        if ($account && !in_array($account->purpose ?? 'both', ['inquiry', 'both'], true)) {
+            Log::warning("Client {$client->domain} points at smtp_account #{$account->id} with purpose='{$account->purpose}' — ignoring for inquiries");
+            return null;
+        }
+
+        return $account;
+    }
+
+    /**
+     * Build the From address and display name to use on the outgoing email.
+     *
+     * If a per-client SMTP account is configured AND provides a from_email,
+     * we use it — that's what aligns SPF/DKIM with the client's sending
+     * domain. Otherwise fall back to the existing per-client display name
+     * over global MAIL_FROM_ADDRESS behaviour.
+     *
+     * @return array{0:string,1:string} [fromAddress, fromName]
+     */
+    protected function resolveFromHeader(?SmtpAccount $account, array $branding, string $companyName): array
+    {
+        $fromName = trim((string)($branding['inquiryFromName'] ?? ''));
+        $fromName = preg_replace('/[\r\n\t]+/', ' ', $fromName);
+
+        if ($account) {
+            $fromAddress = $account->from_email
+                ?: (string) config('mail.from.address', 'noreply@smartpropertywidget.com');
+            if ($fromName === '') {
+                $fromName = $account->from_name
+                    ?: ($companyName !== 'Property Widget' ? $companyName : (string) config('mail.from.name', 'Smart Property Widget'));
+            }
+        } else {
+            $fromAddress = (string) config('mail.from.address', 'noreply@smartpropertywidget.com');
+            if ($fromName === '') {
+                $fromName = $companyName !== 'Property Widget'
+                    ? $companyName
+                    : (string) config('mail.from.name', 'Smart Property Widget');
+            }
+        }
+
+        return [$fromAddress, $fromName];
+    }
+
+    /**
+     * Try to send via the client's SMTP account; fall back to the global mailer
+     * if resolving or sending through it fails. User selected "fallback + log"
+     * during planning — visitor never sees the failure, admin debugs from logs.
+     *
+     * @throws \Throwable when even the fallback global mailer fails (caller catches)
+     */
+    protected function sendWithFallback(Client $client, ?SmtpAccount $account, string $emailHtml, \Closure $closure): void
+    {
+        if ($account) {
+            try {
+                $mailerName = $this->mailTransportResolver->resolve($account);
+                Mail::mailer($mailerName)->html($emailHtml, $closure);
+                return;
+            } catch (\Throwable $e) {
+                Log::warning("Per-client SMTP send failed for {$client->domain}, falling back to global", [
+                    'smtp_account_id' => $account->id,
+                    'error' => $e->getMessage(),
+                ]);
+                // fall through to global
+            }
+        }
+
+        Mail::html($emailHtml, $closure);
     }
 
     /**

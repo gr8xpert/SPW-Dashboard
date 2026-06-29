@@ -11,9 +11,13 @@ use App\Models\ClientCustomPropertyTypeGroup;
 use App\Models\ClientDisplayPreference;
 use App\Models\LicenseKey;
 use App\Models\Plan;
+use App\Models\SmtpAccount;
+use App\Services\MailTransportResolver;
 use App\Services\WidgetSubscriptionService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Mail;
 
 class WidgetClientController extends Controller
 {
@@ -52,7 +56,15 @@ class WidgetClientController extends Controller
         $client->load(['plan', 'domains', 'licenseKeys']);
         $plans = Plan::where('is_active', true)->orderBy('sort_order')->get();
 
-        return view('admin.widget-clients.edit', compact('client', 'plans'));
+        // Per-client SMTP accounts available for inquiry mail — campaign-only rows
+        // are excluded so admins don't accidentally route inquiries through a
+        // bulk-marketing relay with strict rate limits.
+        $inquirySmtpAccounts = SmtpAccount::where('client_id', $client->id)
+            ->whereIn('purpose', ['inquiry', 'both'])
+            ->orderBy('name')
+            ->get();
+
+        return view('admin.widget-clients.edit', compact('client', 'plans', 'inquirySmtpAccounts'));
     }
 
     public function update(Request $request, Client $client)
@@ -1012,5 +1024,171 @@ class WidgetClientController extends Controller
         }
 
         return [];
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Per-client SMTP for inquiry email delivery
+    // ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Validation rules for create/update.
+     * 'password' is optional on update — empty value means "keep existing".
+     */
+    protected function smtpAccountRules(bool $isUpdate = false): array
+    {
+        return [
+            'name'        => 'required|string|max:100',
+            'provider'    => 'required|in:smtp,ses,sendgrid,mailgun,postmark,platform',
+            'transport'   => 'required|in:smtp,api',
+            'host'        => 'required_if:transport,smtp|nullable|string|max:200',
+            'port'        => 'required_if:transport,smtp|nullable|integer|between:1,65535',
+            'encryption'  => 'required_if:transport,smtp|nullable|in:tls,ssl,none',
+            'username'    => 'nullable|string|max:200',
+            'password'    => $isUpdate ? 'nullable|string|max:500' : 'required|string|max:500',
+            'from_email'  => 'required|email|max:320',
+            'from_name'   => 'nullable|string|max:200',
+            'purpose'     => 'required|in:inquiry,campaign,both',
+        ];
+    }
+
+    public function storeSmtpAccount(Request $request, Client $client)
+    {
+        $data = $request->validate($this->smtpAccountRules(false));
+
+        $account = new SmtpAccount();
+        $account->client_id = $client->id;
+        $this->fillSmtpAccount($account, $data);
+        $account->password_encrypted = Crypt::encryptString($data['password']);
+        $account->save();
+
+        return back()->with([
+            'smtp_message' => "SMTP account '{$account->name}' added. Click Test to verify credentials.",
+            'smtp_status'  => 'success',
+        ]);
+    }
+
+    public function updateSmtpAccount(Request $request, Client $client, SmtpAccount $smtpAccount)
+    {
+        // Ownership check: never let one client edit another client's SMTP.
+        abort_unless($smtpAccount->client_id === $client->id, 404);
+
+        $data = $request->validate($this->smtpAccountRules(true));
+
+        $this->fillSmtpAccount($smtpAccount, $data);
+
+        // Password is optional on update — only re-encrypt when actually changed.
+        if (!empty($data['password'])) {
+            $smtpAccount->password_encrypted = Crypt::encryptString($data['password']);
+        }
+
+        $smtpAccount->save();
+
+        return back()->with([
+            'smtp_message' => "SMTP account '{$smtpAccount->name}' updated.",
+            'smtp_status'  => 'success',
+        ]);
+    }
+
+    protected function fillSmtpAccount(SmtpAccount $account, array $data): void
+    {
+        $account->name        = $data['name'];
+        $account->provider    = $data['provider'];
+        $account->transport   = $data['transport'];
+        $account->host        = $data['host']        ?? null;
+        $account->port        = $data['port']        ?? null;
+        $account->encryption  = $data['encryption']  ?? 'tls';
+        $account->username    = $data['username']    ?? null;
+        $account->from_email  = $data['from_email'];
+        $account->from_name   = $data['from_name']   ?? null;
+        $account->purpose     = $data['purpose'];
+    }
+
+    public function destroySmtpAccount(Client $client, SmtpAccount $smtpAccount)
+    {
+        abort_unless($smtpAccount->client_id === $client->id, 404);
+
+        // If this account was the active inquiry account, clear the FK so the
+        // client falls back cleanly to global mailer instead of holding a dead
+        // reference (DB also has ON DELETE SET NULL — this is belt + suspenders).
+        if ($client->inquiry_smtp_account_id === $smtpAccount->id) {
+            $client->update(['inquiry_smtp_account_id' => null]);
+        }
+
+        $name = $smtpAccount->name;
+        $smtpAccount->delete();
+
+        return back()->with([
+            'smtp_message' => "SMTP account '{$name}' deleted.",
+            'smtp_status'  => 'success',
+        ]);
+    }
+
+    public function setInquirySmtpAccount(Request $request, Client $client)
+    {
+        $request->validate([
+            'smtp_account_id' => 'nullable|exists:smtp_accounts,id',
+        ]);
+
+        $id = $request->input('smtp_account_id');
+        if ($id) {
+            // Ownership check again — the smtp_account must belong to this client.
+            $account = SmtpAccount::where('id', $id)->where('client_id', $client->id)->first();
+            if (!$account) {
+                return back()->with(['smtp_message' => 'Invalid SMTP account.', 'smtp_status' => 'danger']);
+            }
+            $client->update(['inquiry_smtp_account_id' => $account->id]);
+            return back()->with(['smtp_message' => "Inquiry email will now send via '{$account->name}'.", 'smtp_status' => 'success']);
+        }
+
+        $client->update(['inquiry_smtp_account_id' => null]);
+        return back()->with(['smtp_message' => 'Reverted to global mailer for inquiries.', 'smtp_status' => 'info']);
+    }
+
+    /**
+     * POST a test email to the admin who clicked the button. Updates
+     * last_test_at / last_test_status / last_test_error on the account so the
+     * UI can show a freshness indicator.
+     */
+    public function testSmtpAccount(Request $request, Client $client, SmtpAccount $smtpAccount, MailTransportResolver $resolver)
+    {
+        abort_unless($smtpAccount->client_id === $client->id, 404);
+
+        $to = $request->user()?->email ?? config('mail.from.address');
+        if (empty($to)) {
+            return back()->with(['smtp_message' => 'No recipient email available for test.', 'smtp_status' => 'danger']);
+        }
+
+        try {
+            $mailerName = $resolver->resolve($smtpAccount);
+            Mail::mailer($mailerName)->raw(
+                "Test email from {$client->company_name} ({$client->domain}) via SMTP account '{$smtpAccount->name}'.\n" .
+                "If you can read this, deliverability through this account is working.\n" .
+                "Sent at " . now()->toDateTimeString() . " UTC.",
+                function ($mail) use ($to, $smtpAccount) {
+                    $mail->from($smtpAccount->from_email, $smtpAccount->from_name ?: 'SPW Test')
+                         ->to($to)
+                         ->subject('[SPW] SMTP test — ' . $smtpAccount->name);
+                }
+            );
+
+            $smtpAccount->update([
+                'last_test_at'     => now(),
+                'last_test_status' => 'success',
+                'last_test_error'  => null,
+            ]);
+
+            return back()->with(['smtp_message' => "Test email sent to {$to}.", 'smtp_status' => 'success']);
+        } catch (\Throwable $e) {
+            $smtpAccount->update([
+                'last_test_at'     => now(),
+                'last_test_status' => 'failed',
+                'last_test_error'  => substr($e->getMessage(), 0, 500),
+            ]);
+
+            return back()->with([
+                'smtp_message' => 'Test failed: ' . $e->getMessage(),
+                'smtp_status'  => 'danger',
+            ]);
+        }
     }
 }

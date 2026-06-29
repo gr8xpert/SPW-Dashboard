@@ -236,6 +236,15 @@ Route::middleware(['auth', 'tenant', 'verified'])
     Route::get('widget/config',           [WidgetDashboardController::class, 'config'])->name('widget.config');
     Route::put('widget/config',           [WidgetDashboardController::class, 'saveConfig'])->name('widget.save-config');
 
+    // ─── Per-client SMTP (self-service) ─────────────────────────────────
+    // Client logs in, configures their own SMTP2Go/Gmail/O365 credentials
+    // so inquiry email aligns with their domain (fixes Gmail/Outlook spam).
+    Route::post('widget/smtp-accounts',                        [WidgetDashboardController::class, 'storeSmtp'])->name('widget.smtp.store');
+    Route::put('widget/smtp-accounts/{smtpAccount}',           [WidgetDashboardController::class, 'updateSmtp'])->name('widget.smtp.update');
+    Route::delete('widget/smtp-accounts/{smtpAccount}',        [WidgetDashboardController::class, 'destroySmtp'])->name('widget.smtp.destroy');
+    Route::post('widget/smtp-accounts/{smtpAccount}/test',     [WidgetDashboardController::class, 'testSmtp'])->name('widget.smtp.test');
+    Route::post('widget/inquiry-smtp-account',                 [WidgetDashboardController::class, 'setInquirySmtp'])->name('widget.inquiry-smtp.set');
+
     // ─── Support Tickets (NEW) ────────────────────────────────────────────
     Route::get('tickets',                  [ClientTicketController::class, 'index'])->name('tickets.index');
     Route::get('tickets/create',           [ClientTicketController::class, 'create'])->name('tickets.create');
@@ -326,6 +335,15 @@ Route::middleware(['auth', 'role:super_admin'])
     Route::get('widget-clients/{client}/display-preferences',  [WidgetClientController::class, 'displayPreferences'])->name('widget-clients.display-preferences');
     Route::post('widget-clients/{client}/display-preferences', [WidgetClientController::class, 'saveDisplayPreferences'])->name('widget-clients.save-display-preferences');
     Route::post('widget-clients/{client}/move-preference',     [WidgetClientController::class, 'movePreference'])->name('widget-clients.move-preference');
+
+    // ─── Per-client SMTP for inquiry email delivery ──────────────────────
+    // Fix for shared-IP deliverability issues (Gmail/Outlook spam-classifying inquiries
+    // because SPF/DKIM align with smartpropertywidget.com instead of the client's domain).
+    Route::post('widget-clients/{client}/smtp-accounts',                        [WidgetClientController::class, 'storeSmtpAccount'])->name('widget-clients.smtp.store');
+    Route::put('widget-clients/{client}/smtp-accounts/{smtpAccount}',           [WidgetClientController::class, 'updateSmtpAccount'])->name('widget-clients.smtp.update');
+    Route::delete('widget-clients/{client}/smtp-accounts/{smtpAccount}',        [WidgetClientController::class, 'destroySmtpAccount'])->name('widget-clients.smtp.destroy');
+    Route::post('widget-clients/{client}/smtp-accounts/{smtpAccount}/test',     [WidgetClientController::class, 'testSmtpAccount'])->name('widget-clients.smtp.test');
+    Route::post('widget-clients/{client}/inquiry-smtp-account',                 [WidgetClientController::class, 'setInquirySmtpAccount'])->name('widget-clients.inquiry-smtp.set');
 
     // ─── Location Grouping ───────────────────────────────────────────────
     Route::get('widget-clients/{client}/location-grouping',                       [LocationGroupingController::class, 'index'])->name('widget-clients.location-grouping.index');

@@ -731,6 +731,12 @@
                                    placeholder="admin@example.com, sales@example.com">
                             <div class="form-text">Comma-separated email addresses. These will receive inquiry emails as CC along with the owner email above.</div>
                         </div>
+                        <div class="alert alert-light border small mb-3">
+                            <i class="bi bi-info-circle me-1"></i>
+                            Per-client SMTP for inquiry delivery is configured in the
+                            <a href="#inquiry-smtp-section" class="alert-link">Inquiry SMTP section below</a>
+                            (separate from this form because it manages its own records).
+                        </div>
 
                         {{-- Customization Options --}}
                         <h6 class="fw-bold mb-3 pt-3 border-top"><i class="bi bi-sliders2 me-2 text-muted"></i>Customization</h6>
@@ -805,6 +811,25 @@
                     <a href="{{ route('admin.widget-clients.index') }}" class="btn btn-outline-secondary">Cancel</a>
                 </div>
             </form>
+
+            {{-- Per-client SMTP for inquiry email delivery.
+                 Lives OUTSIDE the main config form because each SMTP action is its
+                 own form (HTML disallows nested forms). Anchor matches the link in
+                 the Email Inquiry section above. --}}
+            <div id="inquiry-smtp-section">
+                @include('partials.inquiry-smtp-section', [
+                    'client'   => $client,
+                    'accounts' => $inquirySmtpAccounts,
+                    'activeId' => $client->inquiry_smtp_account_id,
+                    'routeFor' => fn(string $key, $account = null) => match ($key) {
+                        'store'     => route('admin.widget-clients.smtp.store',         $client),
+                        'update'    => route('admin.widget-clients.smtp.update',        [$client, $account]),
+                        'destroy'   => route('admin.widget-clients.smtp.destroy',       [$client, $account]),
+                        'test'      => route('admin.widget-clients.smtp.test',          [$client, $account]),
+                        'setActive' => route('admin.widget-clients.inquiry-smtp.set',   $client),
+                    },
+                ])
+            </div>
         </div>
 
         <div class="col-lg-4">

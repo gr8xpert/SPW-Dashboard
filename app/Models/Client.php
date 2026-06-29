@@ -25,6 +25,8 @@ class Client extends Model
         'subscription_status', 'grace_ends_at', 'subscription_expires_at',
         // Credit hours
         'credit_balance', 'credit_rate',
+        // Per-client SMTP for widget inquiries (NULL = use global env mailer)
+        'inquiry_smtp_account_id',
     ];
 
     protected $casts = [
@@ -122,6 +124,16 @@ class Client extends Model
     public function locationMappings()
     {
         return $this->hasMany(ClientLocationMapping::class);
+    }
+
+    public function smtpAccounts()
+    {
+        return $this->hasMany(SmtpAccount::class);
+    }
+
+    public function inquirySmtpAccount()
+    {
+        return $this->belongsTo(SmtpAccount::class, 'inquiry_smtp_account_id');
     }
 
     // --- Status checks ---

@@ -76,13 +76,28 @@
             </div>
         </div>
 
-        @if($contact->tags && count($contact->tags))
+        @php
+            $tags = $contact->tags;
+            if (is_string($tags)) {
+                $decoded = json_decode($tags, true);
+                if (is_array($decoded)) {
+                    $tags = $decoded;
+                } elseif ($tags !== '') {
+                    $tags = array_filter(array_map('trim', explode(',', $tags)));
+                } else {
+                    $tags = [];
+                }
+            } elseif (!is_array($tags)) {
+                $tags = [];
+            }
+        @endphp
+        @if(!empty($tags))
         <div class="card border-0 shadow-sm mt-4">
             <div class="card-header bg-white fw-medium border-bottom">
                 <i class="bi bi-tags me-2 text-muted"></i>Tags
             </div>
             <div class="card-body">
-                @foreach($contact->tags as $tag)
+                @foreach($tags as $tag)
                     <span class="badge bg-light text-dark border me-1 mb-1 px-2 py-1">
                         <i class="bi bi-tag me-1"></i>{{ $tag }}
                     </span>

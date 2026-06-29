@@ -29,15 +29,19 @@ class LabelService
 
     /**
      * Normalize language code to full locale format.
+     * Handles: 'it' -> 'it_IT', 'it-IT' -> 'it_IT', 'it_IT' -> 'it_IT'
      */
     protected function normalizeLanguage(string $language): string
     {
+        // First, convert hyphens to underscores (it-IT -> it_IT)
+        $language = str_replace('-', '_', $language);
+
         // If it's a short code, map to full locale
         if (isset($this->languageFallbacks[$language])) {
             return $this->languageFallbacks[$language];
         }
 
-        // Already a full locale code
+        // Already a full locale code with underscore
         return $language;
     }
 
@@ -57,6 +61,16 @@ class LabelService
 
         // Merge: overrides take precedence
         return array_merge($defaults, $overrides);
+    }
+
+    /**
+     * Get ONLY client label overrides (not merged with defaults).
+     * Used by widget API - widget has its own translations, just needs custom overrides.
+     */
+    public function getClientOverridesOnly(int $clientId, string $language): array
+    {
+        $language = $this->normalizeLanguage($language);
+        return ClientLabelOverride::getOverridesForClient($clientId, $language);
     }
 
     /**

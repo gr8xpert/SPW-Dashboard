@@ -183,7 +183,7 @@
         </div>
         @if($clients->hasPages())
             <div class="card-footer">
-                {{ $clients->withQueryString()->links() }}
+                {{ $clients->withQueryString()->links('pagination::bootstrap-5') }}
             </div>
         @endif
     </div>

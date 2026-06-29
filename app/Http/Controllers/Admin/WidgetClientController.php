@@ -92,6 +92,8 @@ class WidgetClientController extends Controller
             'wc_websiteUrl'            => 'nullable|url|max:500',
             'wc_primaryColor'          => ['nullable', 'regex:/^#[0-9a-fA-F]{6}$/'],
             'wc_emailHeaderColor'      => ['nullable', 'regex:/^#[0-9a-fA-F]{6}$/'],
+            'wc_inquiryFromName'       => 'nullable|string|max:100',
+            'wc_inquiryCcEmails'       => 'nullable|string|max:1000',
             'wc_extraJson'             => 'nullable|json',
         ]);
 
@@ -123,8 +125,15 @@ class WidgetClientController extends Controller
                 'websiteUrl'       => $request->input('wc_websiteUrl', ''),
                 'primaryColor'     => $request->input('wc_primaryColor', ''),
                 'emailHeaderColor' => $request->input('wc_emailHeaderColor', ''),
+                'inquiryFromName'  => trim($request->input('wc_inquiryFromName', '')),
             ]),
         ];
+
+        // Save inquiry CC emails
+        $ccEmails = trim($request->input('wc_inquiryCcEmails', ''));
+        if (!empty($ccEmails)) {
+            $widgetConfig['inquiryCcEmails'] = $ccEmails;
+        }
 
         // Handle reCAPTCHA keys - only save if filled, remove if explicitly cleared
         $siteKey = trim($request->input('wc_recaptchaSiteKey', ''));
@@ -333,21 +342,23 @@ class WidgetClientController extends Controller
     public function checkConnection(Client $client)
     {
         $domain = $client->domain;
+        $isResales = $client->resales_client_id && $client->resales_api_key;
 
         $result = [
             'config' => false,
             'config_issues' => [],
             'widget' => null,
+            'api_type' => $isResales ? 'resales' : 'crm',
         ];
 
         // 1. Verify client has all required fields for proxy authorization
         if (!$domain) {
             $result['config_issues'][] = 'No domain set';
         }
-        if (!$client->api_url) {
+        if (!$isResales && !$client->api_url) {
             $result['config_issues'][] = 'No API URL';
         }
-        if (!$client->api_key) {
+        if (!$isResales && !$client->api_key) {
             $result['config_issues'][] = 'No API key';
         }
         if (!$client->widget_enabled) {
@@ -361,16 +372,56 @@ class WidgetClientController extends Controller
         $result['status'] = $client->subscription_status;
         $result['override'] = (bool) $client->admin_override;
 
-        // 2. Test the CRM API directly to verify API credentials work
-        if ($client->api_url && $client->api_key) {
+        // 2. Test the API based on client type
+        if ($isResales) {
+            try {
+                $url = 'https://webapi.resales-online.com/V6/SearchProperties?' . http_build_query([
+                    'p1' => $client->resales_client_id,
+                    'p2' => $client->resales_api_key,
+                    'p_agency_filterid' => $client->resales_filter_id ?? '1',
+                    'p_PageSize' => 1,
+                    'p_SortType' => 1,
+                ]);
+
+                $response = Http::withoutVerifying()
+                    ->withHeaders(['User-Agent' => 'SmartPropertyWidget/1.0', 'Accept' => 'application/json'])
+                    ->timeout(15)
+                    ->get($url);
+
+                if ($response->successful()) {
+                    $data = $response->json();
+                    $count = $data['QueryInfo']['PropertyCount'] ?? $data['Property']['PropertyCount'] ?? null;
+                    $result['api'] = true;
+                    $result['api_detail'] = $count !== null ? "{$count} properties" : 'Connected';
+                } else {
+                    $result['api'] = false;
+                    $body = $response->body();
+                    if (str_contains($body, 'IP') || str_contains($body, 'does not match')) {
+                        $result['api_detail'] = 'IP not whitelisted';
+                    } elseif (str_contains($body, 'P2 not valid')) {
+                        $result['api_detail'] = 'Invalid API key';
+                    } else {
+                        $result['api_detail'] = 'HTTP ' . $response->status();
+                    }
+                }
+            } catch (\Exception $e) {
+                $result['api'] = false;
+                $result['api_detail'] = 'Unreachable';
+            }
+        } elseif ($client->api_url && $client->api_key) {
             try {
                 $apiUrl = rtrim($client->api_url, '/') . '/v1/property_types';
+                $checkHeaders = [
+                    'User-Agent' => 'SmartPropertyWidget/1.0',
+                    'access_token' => $client->api_key,
+                    'Accept' => 'application/json',
+                ];
+                $wc = $client->widget_config ?? [];
+                if (!empty($wc['sendHyphenAuth'])) {
+                    $checkHeaders['access-token'] = $client->api_key;
+                }
                 $response = Http::withoutVerifying()
-                    ->withHeaders([
-                        'User-Agent' => 'SmartPropertyWidget/1.0',
-                        'access_token' => $client->api_key,
-                        'Accept' => 'application/json',
-                    ])
+                    ->withHeaders($checkHeaders)
                     ->timeout(10)
                     ->get($apiUrl);
 
@@ -384,6 +435,7 @@ class WidgetClientController extends Controller
             }
         } else {
             $result['api'] = false;
+            $result['api_detail'] = 'No credentials';
         }
 
         return response()->json($result);
@@ -399,11 +451,12 @@ class WidgetClientController extends Controller
         }
 
         try {
-            // Test the LocationsTypes endpoint (lightweight, returns locations + property types)
-            $url = 'https://webapi.resales-online.com/V6/LocationsTypes?' . http_build_query([
+            $url = 'https://webapi.resales-online.com/V6/SearchProperties?' . http_build_query([
                 'p1' => $client->resales_client_id,
                 'p2' => $client->resales_api_key,
                 'p_agency_filterid' => $client->resales_filter_id ?? '1',
+                'p_PageSize' => 1,
+                'p_SortType' => 1,
             ]);
 
             $response = Http::withoutVerifying()
@@ -415,7 +468,6 @@ class WidgetClientController extends Controller
                 ->get($url);
 
             if ($response->successful()) {
-                // Safely parse JSON response
                 $body = $response->body();
                 $data = json_decode($body, true);
 
@@ -426,30 +478,26 @@ class WidgetClientController extends Controller
                     ]);
                 }
 
-                // Check if we got locations data
-                $locationCount = isset($data['LocationData']['Location'])
-                    ? (is_array($data['LocationData']['Location']) ? count($data['LocationData']['Location']) : 0)
-                    : 0;
-                $typeCount = isset($data['PropertyTypes']['PropertyType'])
-                    ? (is_array($data['PropertyTypes']['PropertyType']) ? count($data['PropertyTypes']['PropertyType']) : 0)
-                    : 0;
+                $propertyCount = $data['QueryInfo']['PropertyCount']
+                    ?? $data['Property']['PropertyCount']
+                    ?? 0;
 
                 return response()->json([
                     'success' => true,
-                    'message' => "Connected! Found {$locationCount} locations and {$typeCount} property types.",
+                    'message' => "Connected! Found {$propertyCount} properties in feed.",
                 ]);
             }
 
-            // Check for specific error responses
             $body = $response->body();
-            if (str_contains($body, 'IP') || str_contains($body, 'blocked') || str_contains($body, 'whitelist')) {
+            if (str_contains($body, 'IP') || str_contains($body, 'does not match') || str_contains($body, 'blocked') || str_contains($body, 'whitelist')) {
+                $serverIp = $this->getServerIp();
                 return response()->json([
                     'success' => false,
-                    'message' => 'IP not whitelisted. Add server IP to Resales API key settings.',
+                    'message' => "IP not whitelisted. Add server IP ({$serverIp}) to Resales API key settings.",
                 ]);
             }
 
-            if (str_contains($body, 'Authentication') || str_contains($body, 'Invalid') || str_contains($body, 'credentials')) {
+            if (str_contains($body, 'P2 not valid') || str_contains($body, 'Authentication') || str_contains($body, 'Invalid') || str_contains($body, 'credentials')) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Invalid credentials. Check Client ID and API Key.',
@@ -743,6 +791,15 @@ class WidgetClientController extends Controller
             'success'      => true,
             'swapped_with' => $swapWith['id'],
         ]);
+    }
+
+    protected function getServerIp(): string
+    {
+        try {
+            return Http::timeout(5)->get('https://api.ipify.org')->body();
+        } catch (\Exception $e) {
+            return request()->server('SERVER_ADDR', 'unknown');
+        }
     }
 
     /**

@@ -129,6 +129,14 @@
             </div>
 
             <div class="mb-4">
+                <label for="inquiryFromName" class="form-label fw-medium">Inquiry Email "From" Name</label>
+                <input type="text" class="form-control" id="inquiryFromName" name="inquiryFromName"
+                       value="{{ old('inquiryFromName', $br['inquiryFromName'] ?? '') }}"
+                       placeholder="My Real Estate" maxlength="100">
+                <div class="form-text">Sender name visitors see in their inbox for inquiry confirmation emails. The address stays <code>noreply@smartpropertywidget.com</code> to ensure deliverability. Leave blank to use Company Name.</div>
+            </div>
+
+            <div class="mb-4">
                 <label for="logoUrl" class="form-label fw-medium">Logo URL</label>
                 <input type="url" class="form-control" id="logoUrl" name="logoUrl"
                        value="{{ old('logoUrl', $br['logoUrl'] ?? '') }}" placeholder="https://example.com/logo.png">

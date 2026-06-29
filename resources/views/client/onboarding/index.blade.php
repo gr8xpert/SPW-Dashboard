@@ -131,7 +131,7 @@
                     <div class="tab-content">
                         <div class="tab-pane fade show active" id="tab-html">
                             <pre class="bg-dark text-light rounded-3 p-3" style="font-size: .85rem;"><code>&lt;div id="realtysoft-widget"&gt;&lt;/div&gt;
-&lt;script src="https://cdn.smartpropertywidget.com/v3/realtysoft.js"
+&lt;script src="https://smartpropertywidget.com/spw/dist/realtysoft.js"
         data-key="{{ $licenseKey ?? 'YOUR_KEY' }}"
         defer&gt;&lt;/script&gt;</code></pre>
                             <p class="text-muted small">Paste this before the closing <code>&lt;/body&gt;</code> tag on your page.</p>

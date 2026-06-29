@@ -21,7 +21,7 @@ Route::post('/webhooks/paddle/platform', [PaddlePlatformWebhookController::class
     ->name('paddle.webhook.platform');
 
 // ─── Widget Public API (no auth — domain-validated, rate limited) ────────────
-Route::middleware(['throttle:60,1', 'widget.cors'])->prefix('v1/widget')->name('widget.')->group(function () {
+Route::middleware(['throttle:widget-public', 'widget.cors'])->prefix('v1/widget')->name('widget.')->group(function () {
     Route::get('/subscription-check', [WidgetController::class, 'subscriptionCheck'])
         ->name('subscription-check');
     Route::get('/client-config', [WidgetController::class, 'clientConfig'])
@@ -44,6 +44,8 @@ Route::middleware(['throttle:60,1', 'widget.cors'])->prefix('v1/widget')->name('
         ->name('features');
     Route::get('/labels', [WidgetProxyController::class, 'labels'])
         ->name('labels');
+    Route::match(['get', 'post'], '/properties', [WidgetProxyController::class, 'properties'])
+        ->name('properties');
 });
 
 // ─── Internal API (n8n → Laravel, verified by internal API key) ──────────────
@@ -58,6 +60,8 @@ Route::middleware('internal.api')->prefix('internal')->name('internal.')->group(
         ->name('labels');
     Route::get('/display-preferences', [MicroserviceController::class, 'displayPreferences'])
         ->name('display-preferences');
+    Route::get('/ai-search-config', [MicroserviceController::class, 'aiSearchConfig'])
+        ->name('ai-search-config');
 });
 
 // ─── SmartMailer API (API key authenticated, rate limited) ───────────────────

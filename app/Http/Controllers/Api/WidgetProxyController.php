@@ -190,6 +190,10 @@ class WidgetProxyController extends Controller
             // CRM/Odoo clients: use their configured API with language
             $apiUrl = rtrim($client->api_url, '/');
             $headers['access_token'] = $client->api_key;
+            $wc = $client->widget_config ?? [];
+            if (!empty($wc['sendHyphenAuth'])) {
+                $headers['access-token'] = $client->api_key;
+            }
             // CRM uses 'ln' parameter for language (not 'lang')
             $queryParam = '?ln=' . urlencode($lang);
         } else {
@@ -343,6 +347,121 @@ class WidgetProxyController extends Controller
     }
 
     /**
+     * Proxy property search/detail requests.
+     * Routes Resales clients through spw-transform, CRM clients direct to their API.
+     * GET|POST /api/v1/widget/properties?domain={domain}&lang={lang}
+     */
+    public function properties(Request $request): JsonResponse
+    {
+        $request->validate(['domain' => 'required|string']);
+
+        $domain = $request->input('domain');
+        $lang = $request->input('lang', 'en_US');
+        $client = $this->subscriptionService->findClientByDomain($domain);
+
+        if (!$client) {
+            return response()->json(['error' => 'Domain not registered'], 404);
+        }
+
+        if (!$this->subscriptionService->shouldAllowAccess($client)) {
+            return response()->json(['error' => 'Access denied'], 403);
+        }
+
+        $isResales = $client->resales_client_id && $client->resales_api_key;
+
+        if ($isResales) {
+            return $this->proxyPropertyResales($request, $client, $lang);
+        }
+
+        return $this->proxyPropertyCrm($request, $client, $lang);
+    }
+
+    protected function proxyPropertyResales(Request $request, Client $client, string $lang): JsonResponse
+    {
+        $apiUrl = 'https://api.smartpropertywidget.com/v1/property';
+        $params = $request->except(['domain']);
+        $params['_domain'] = $client->domain;
+        $params['_lang'] = $lang;
+
+        try {
+            if ($request->isMethod('POST')) {
+                $body = $request->all();
+                $body['_domain'] = $client->domain;
+                $body['_lang'] = $lang;
+
+                $response = Http::withoutVerifying()
+                    ->timeout(30)
+                    ->post($apiUrl, $body);
+            } else {
+                $response = Http::withoutVerifying()
+                    ->timeout(30)
+                    ->get($apiUrl, $params);
+            }
+
+            if ($response->successful()) {
+                return response()->json($response->json());
+            }
+
+            Log::warning("spw-transform property API failed", [
+                'status' => $response->status(),
+                'domain' => $client->domain,
+            ]);
+
+            return response()->json(['error' => 'Failed to fetch properties'], $response->status());
+        } catch (\Exception $e) {
+            Log::error("spw-transform property API error: " . $e->getMessage());
+            return response()->json(['error' => 'Failed to fetch properties'], 502);
+        }
+    }
+
+    protected function proxyPropertyCrm(Request $request, Client $client, string $lang): JsonResponse
+    {
+        if (!$client->api_url || !$client->api_key) {
+            return response()->json(['error' => 'No API configured for this client'], 500);
+        }
+
+        $apiUrl = rtrim($client->api_url, '/') . '/v1/property';
+        $headers = [
+            'Accept' => 'application/json',
+            'access_token' => $client->api_key,
+        ];
+
+        $wc = $client->widget_config ?? [];
+        if (!empty($wc['sendHyphenAuth'])) {
+            $headers['access-token'] = $client->api_key;
+        }
+
+        try {
+            if ($request->isMethod('POST')) {
+                $body = $request->except(['domain', 'lang']);
+                $body['ln'] = $lang;
+
+                $response = Http::withoutVerifying()
+                    ->timeout(30)
+                    ->withHeaders($headers)
+                    ->post($apiUrl, $body);
+            } else {
+                $params = $request->except(['domain', 'lang']);
+                $params['ln'] = $lang;
+
+                $response = Http::withoutVerifying()
+                    ->timeout(30)
+                    ->withHeaders($headers)
+                    ->get($apiUrl, $params);
+            }
+
+            if ($response->successful()) {
+                return response()->json($response->json());
+            }
+
+            return response()->json(['error' => 'Failed to fetch properties'], $response->status());
+        } catch (\Exception $e) {
+            Log::error("CRM property API error: " . $e->getMessage());
+            return response()->json(['error' => 'Failed to fetch properties'], 502);
+        }
+    }
+
+    /**
      * Get merged labels (defaults + client overrides) and enabled listing types.
      * GET /api/v1/widget/labels?domain={domain}&lang={language}
      */
@@ -367,7 +486,14 @@ class WidgetProxyController extends Controller
         // Get language from request or use client default
         $language = $request->input('lang', $client->default_language ?? 'en_US');
 
-        // Get merged labels (defaults + overrides)
+        // Log for debugging language code issues
+        \Log::info("Labels API called", [
+            'domain' => $domain,
+            'client_id' => $client->id,
+            'requested_lang' => $language,
+        ]);
+
+        // Get all labels: defaults merged with client overrides
         $labels = $this->labelService->getMergedLabels($client->id, $language);
 
         // Get enabled listing types from client's resales settings

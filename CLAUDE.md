@@ -28,6 +28,15 @@ Endpoints at `/api/v1/widget/`:
 - `GET /locations?domain={domain}` - Returns locations with custom grouping/preferences
 - `GET /property-types?domain={domain}` - Returns property types with preferences
 - `GET /features?domain={domain}` - Returns features with preferences
+- `GET|POST /properties?domain={domain}` - Proxies property search/detail (Resales via spw-transform, CRM direct)
+- `GET /labels?domain={domain}` - Returns merged labels, config, feature toggles
+
+### Dual Client Types
+- **CRM/Odoo clients**: Use `api_url` + `api_key`. Dashboard calls CRM API directly.
+- **Resales Online clients**: Use `resales_client_id` + `resales_api_key` (encrypted). Data flows through spw-transform microservice at `api.smartpropertywidget.com`.
+- Detection: `$client->resales_client_id && $client->resales_api_key`
+- Resales data flow: Widget → api-proxy.php → Dashboard → spw-transform → Resales V6 API
+- spw-transform gets credentials via `/internal/client-resales-config?domain=...`
 
 ## Important Files
 
@@ -77,10 +86,21 @@ $client->custom_feature_grouping_enabled       // boolean
 
 ## API Flow
 
-1. Widget frontend calls proxy at `smartpropertywidget.com/spw/php/api-proxy.php`
+### CRM Clients
+1. Widget JS → `api-proxy.php?_endpoint=v1/property&_domain={domain}`
 2. Proxy routes to dashboard API: `/api/v1/widget/{endpoint}?domain={domain}`
 3. Dashboard fetches from CRM API, applies display preferences, returns sorted data
-4. Widget receives data in correct order (no alphabetical re-sorting)
+4. If dashboard fails → falls through to direct CRM call (backwards compatible)
+
+### Resales Clients
+1. Widget JS → `api-proxy.php?_endpoint=v1/property&_domain={domain}`
+2. Proxy routes to dashboard API: `/api/v1/widget/properties?domain={domain}`
+3. Dashboard detects Resales client → forwards to `api.smartpropertywidget.com` (spw-transform)
+4. spw-transform calls Resales V6 API (SearchProperties, LocationsTypes, etc.)
+
+### api-proxy.php Routing
+Dashboard-routed: `v1/property`, `v2/location`, `v1/location`, `v1/property_types`, `v1/property_features`, `v1/widget/labels`, `v1/plugin_labels`
+CRM-direct fallback: `v1/search_location`, `v1/relevant_location`
 
 ## Deployment
 
@@ -101,23 +121,37 @@ php artisan view:clear
 php artisan cache:clear
 ```
 
-## Recent Changes (March 2026)
+## Recent Changes
 
-### Added Custom Grouping for Property Types & Features
+### April 2026 — Resales Online Integration
+- Added `GET|POST /api/v1/widget/properties` endpoint to proxy property search/detail
+- `WidgetProxyController`: `properties()`, `proxyPropertyResales()`, `proxyPropertyCrm()` methods
+- `api-proxy.php`: routing block for `v1/property` through dashboard (falls through to CRM on failure)
+- `WidgetClientController`: `checkConnection()` and `testResales()` handle Resales clients (uses `SearchProperties` not broken `LocationsTypes`)
+- Fixed embed code URLs from non-existent `cdn.smartpropertywidget.com` to `smartpropertywidget.com/spw/dist/realtysoft.js`
+- Fixed currency converter CORS: Frankfurter API moved from `api.frankfurter.app` to `api.frankfurter.dev/v1/`
+- Fixed pagination CSS: added `Paginator::useBootstrapFive()` in `AppServiceProvider`
+- Per-client `access-token` header for Nginx `underscores_in_headers off` (cristihomes.com)
+
+### March 2026 — Custom Grouping
 - New controllers, services, models for property type and feature grouping
 - Same functionality as location grouping
 - Routes added to `routes/web.php`
-
-### Fixed Widget Proxy Sorting
 - Added `isRootItem()` helper to handle `parent_id: false` from CRM
-- Fixed `sortByPreferences()` to properly detect root items
+- Removed unreliable "Widget: Not detected" status check
 
-### Removed Widget Detection
-- Removed confusing "Widget: Not detected" status check
-- Was unreliable with WordPress installations
+## Deployment Notes
+
+- **Always clear Laravel route cache** after deploying new/changed routes: `php artisan route:clear`
+- Production uses route caching — new routes are invisible until cache is cleared
+- Troubleshooting log: `E:\SPM\RealtysoftV3\TROUBLESHOOTING.md`
 
 ## Notes
 
 - CRM API returns `parent_id: false` for root items (not null or 0)
 - Display preferences use string item_ids
 - Sort order is per-parent-group (hierarchical), not global
+- Resales V6 `LocationsTypes` endpoint intermittently returns 502 (CloudFront Lambda error on Resales' side)
+- Resales V6 `SearchProperties` is stable — used for connection testing with `p_PageSize=1`
+- Server IP 77.68.115.185 must be whitelisted in Resales back office
+- Currency converter uses Frankfurter API at `api.frankfurter.dev/v1/latest` (moved from `api.frankfurter.app` April 2026)

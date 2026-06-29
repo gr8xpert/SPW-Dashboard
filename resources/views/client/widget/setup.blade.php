@@ -51,7 +51,7 @@
         <div class="position-relative">
             <pre class="bg-dark text-light rounded-3 p-3 mb-0" style="font-size: 0.85rem; overflow-x: auto;"><code id="embedCode">&lt;!-- Smart Property Widget --&gt;
 &lt;div id="realtysoft-widget"&gt;&lt;/div&gt;
-&lt;script src="https://cdn.smartpropertywidget.com/v3/realtysoft.js"
+&lt;script src="https://smartpropertywidget.com/spw/dist/realtysoft.js"
         data-key="{{ $licenseKey ?? 'YOUR_LICENSE_KEY' }}"
         defer&gt;&lt;/script&gt;</code></pre>
             <button type="button"

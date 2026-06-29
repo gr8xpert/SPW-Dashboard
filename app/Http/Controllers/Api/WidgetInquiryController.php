@@ -85,6 +85,7 @@ class WidgetInquiryController extends Controller
         Log::info("Processing inquiry for domain: {$request->domain}", [
             'client_id' => $client->id,
             'owner_email' => $client->owner_email ?? 'NOT SET',
+            'cc_emails' => $client->widget_config['inquiryCcEmails'] ?? 'NONE',
             'user_email' => $request->email,
         ]);
 
@@ -180,6 +181,16 @@ class WidgetInquiryController extends Controller
             return false;
         }
 
+        // Additional CC recipients from widget config
+        $widgetConfig = $client->widget_config ?? [];
+        $ccEmails = [];
+        $ccString = $widgetConfig['inquiryCcEmails'] ?? '';
+        if (!empty($ccString)) {
+            $ccEmails = array_filter(array_map('trim', explode(',', $ccString)), function ($e) {
+                return filter_var($e, FILTER_VALIDATE_EMAIL);
+            });
+        }
+
         $widgetConfig = $client->widget_config ?? [];
         $branding = $widgetConfig['branding'] ?? [];
         $companyName = $branding['companyName'] ?? $client->company_name ?? 'Property Widget';
@@ -187,6 +198,14 @@ class WidgetInquiryController extends Controller
         $emailHeaderColor = $branding['emailHeaderColor'] ?? $primaryColor;
         $logoUrl = $branding['logoUrl'] ?? '';
         $websiteUrl = $branding['websiteUrl'] ?? '';
+
+        // Per-client From display name (address stays on configured MAIL_FROM_ADDRESS for SPF/DKIM)
+        $fromName = trim((string)($branding['inquiryFromName'] ?? ''));
+        $fromName = preg_replace('/[\r\n\t]+/', ' ', $fromName);
+        if ($fromName === '') {
+            $fromName = $companyName !== 'Property Widget' ? $companyName : (string) config('mail.from.name', 'Smart Property Widget');
+        }
+        $fromAddress = (string) config('mail.from.address', 'noreply@smartpropertywidget.com');
 
         $name = $request->input('name');
         $email = $request->input('email');
@@ -216,14 +235,19 @@ class WidgetInquiryController extends Controller
                 'websiteUrl' => $websiteUrl,
             ]);
 
-            Mail::html($emailHtml, function ($mail) use ($ownerEmail, $email, $name, $subject) {
-                $mail->to($ownerEmail)
+            Mail::html($emailHtml, function ($mail) use ($ownerEmail, $ccEmails, $email, $name, $subject, $fromAddress, $fromName) {
+                $mail->from($fromAddress, $fromName)
+                     ->to($ownerEmail)
                      ->replyTo($email, $name)
                      ->subject($subject);
+                foreach ($ccEmails as $cc) {
+                    $mail->cc($cc);
+                }
             });
 
             Log::info("Inquiry sent for {$client->domain}", [
                 'to' => $ownerEmail,
+                'cc' => $ccEmails,
                 'from' => $email,
                 'property_ref' => $propertyRef,
             ]);
@@ -255,6 +279,14 @@ class WidgetInquiryController extends Controller
         $logoUrl = $branding['logoUrl'] ?? '';
         $websiteUrl = $branding['websiteUrl'] ?? '';
 
+        // Per-client From display name (address stays on configured MAIL_FROM_ADDRESS for SPF/DKIM)
+        $fromName = trim((string)($branding['inquiryFromName'] ?? ''));
+        $fromName = preg_replace('/[\r\n\t]+/', ' ', $fromName);
+        if ($fromName === '') {
+            $fromName = $companyName !== 'Property Widget' ? $companyName : (string) config('mail.from.name', 'Smart Property Widget');
+        }
+        $fromAddress = (string) config('mail.from.address', 'noreply@smartpropertywidget.com');
+
         $name = $request->input('name');
         $propertyTitle = $request->input('property_title', 'Property');
         $propertyRef = $request->input('property_ref', '');
@@ -276,8 +308,9 @@ class WidgetInquiryController extends Controller
                 'ownerEmail' => $client->owner_email,
             ]);
 
-            Mail::html($emailHtml, function ($mail) use ($userEmail, $name, $subject, $companyName) {
-                $mail->to($userEmail, $name)
+            Mail::html($emailHtml, function ($mail) use ($userEmail, $name, $subject, $fromAddress, $fromName) {
+                $mail->from($fromAddress, $fromName)
+                     ->to($userEmail, $name)
                      ->subject($subject);
             });
 

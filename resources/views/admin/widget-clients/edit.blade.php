@@ -713,6 +713,25 @@
                             </div>
                         </div>
 
+                        {{-- Email Inquiry --}}
+                        <h6 class="fw-bold mb-3 pt-3 border-top"><i class="bi bi-envelope me-2 text-muted"></i>Email Inquiry</h6>
+
+                        <div class="mb-3">
+                            <label for="wc_inquiryFromName" class="form-label">Inquiry Email "From" Name</label>
+                            <input type="text" class="form-control" id="wc_inquiryFromName" name="wc_inquiryFromName"
+                                   value="{{ old('wc_inquiryFromName', $br['inquiryFromName'] ?? '') }}"
+                                   placeholder="My Real Estate" maxlength="100">
+                            <div class="form-text">Display name shown in the inbox sender column. The address stays <code>noreply@smartpropertywidget.com</code> so deliverability is unaffected. Falls back to Company Name if blank.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="wc_inquiryCcEmails" class="form-label">Additional Inquiry Email Recipients</label>
+                            <input type="text" class="form-control" id="wc_inquiryCcEmails" name="wc_inquiryCcEmails"
+                                   value="{{ old('wc_inquiryCcEmails', $wc['inquiryCcEmails'] ?? '') }}"
+                                   placeholder="admin@example.com, sales@example.com">
+                            <div class="form-text">Comma-separated email addresses. These will receive inquiry emails as CC along with the owner email above.</div>
+                        </div>
+
                         {{-- Customization Options --}}
                         <h6 class="fw-bold mb-3 pt-3 border-top"><i class="bi bi-sliders2 me-2 text-muted"></i>Customization</h6>
 
@@ -830,14 +849,15 @@
                             html += '</div>';
                         }
 
-                        // CRM API credentials
+                        // API credentials (Resales or CRM)
+                        var apiLabel = data.api_type === 'resales' ? 'Resales API' : 'CRM API';
                         html += '<div class="d-flex align-items-center gap-2 mb-2">';
                         if (data.api === true) {
                             html += '<i class="bi bi-circle-fill small text-success"></i>';
-                            html += '<span class="small">CRM API: Connected</span>';
+                            html += '<span class="small">' + apiLabel + ': ' + (data.api_detail || 'Connected') + '</span>';
                         } else if (data.api === false) {
                             html += '<i class="bi bi-circle-fill small text-danger"></i>';
-                            html += '<span class="small">CRM API: ' + (data.api_detail || 'Failed') + '</span>';
+                            html += '<span class="small">' + apiLabel + ': ' + (data.api_detail || 'Failed') + '</span>';
                         }
                         html += '</div>';
 

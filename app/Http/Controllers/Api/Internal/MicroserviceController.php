@@ -198,6 +198,46 @@ class MicroserviceController extends Controller
     }
 
     /**
+     * Get AI search configuration for a client by domain.
+     * Used by the ai-search.php endpoint to validate clients and get API keys.
+     *
+     * GET /internal/ai-search-config?domain={domain}
+     */
+    public function aiSearchConfig(Request $request)
+    {
+        $request->validate([
+            'domain' => 'required|string',
+        ]);
+
+        $domain = $this->normalizeDomain($request->input('domain'));
+
+        $client = Client::where('domain', $domain)->first();
+
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Client not found for domain',
+                'domain' => $domain,
+            ], 404);
+        }
+
+        // Check if client's subscription allows widget access
+        $enabled = $client->shouldAllowWidgetAccess();
+
+        return response()->json([
+            'success' => true,
+            'client' => [
+                'enabled' => $enabled,
+                'ai_search_enabled' => $client->ai_search_enabled ?? false,
+                'openrouter_api_key' => $client->ai_search_enabled ? ($client->openrouter_api_key ?? null) : null,
+                'openrouter_model' => 'openai/gpt-4o-mini',
+                'domain' => $domain,
+                'client_id' => $client->id,
+            ],
+        ]);
+    }
+
+    /**
      * Normalize a domain: strip protocol, www, and trailing slash.
      */
     protected function normalizeDomain(string $domain): string

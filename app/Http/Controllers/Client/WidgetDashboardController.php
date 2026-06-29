@@ -303,6 +303,7 @@ class WidgetDashboardController extends Controller
             'logoUrl' => 'nullable|url|max:500',
             'primaryColor' => 'nullable|string|max:7',
             'emailHeaderColor' => 'nullable|string|max:7',
+            'inquiryFromName' => 'nullable|string|max:100',
             'defaultView' => 'nullable|in:grid,list,map',
             'perPage' => 'nullable|in:12,24,36,48',
             'defaultLanguage' => 'nullable|string|max:5',
@@ -334,6 +335,7 @@ class WidgetDashboardController extends Controller
             'logoUrl' => $request->input('logoUrl'),
             'primaryColor' => $request->input('primaryColor'),
             'emailHeaderColor' => $request->input('emailHeaderColor'),
+            'inquiryFromName' => trim($request->input('inquiryFromName', '')),
         ];
 
         $client->update([

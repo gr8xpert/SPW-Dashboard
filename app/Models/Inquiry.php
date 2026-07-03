@@ -20,8 +20,10 @@ class Inquiry extends Model
         'property_title',
         'property_url',
         'property_price',
+        'pdf_url',
         'status',
         'source',
+        'type',
         'ip_address',
         'user_agent',
     ];

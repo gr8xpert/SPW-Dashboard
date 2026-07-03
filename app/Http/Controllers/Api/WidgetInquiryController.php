@@ -11,10 +11,12 @@ use App\Models\SmtpAccount;
 use App\Services\MailTransportResolver;
 use App\Services\WidgetSubscriptionService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\URL;
 
 class WidgetInquiryController extends Controller
 {
@@ -172,6 +174,329 @@ class WidgetInquiryController extends Controller
             'email_sent' => $emailSent,
             'message'    => 'Your inquiry has been sent successfully!',
         ]);
+    }
+
+    public function capturePdfLead(Request $request): JsonResponse
+    {
+        $request->validate([
+            'domain'         => 'required|string',
+            'name'           => 'required|string|max:200',
+            'email'          => 'required|email|max:320',
+            'phone'          => 'nullable|string|max:50',
+            'property_ref'   => 'nullable|string|max:100',
+            'property_title' => 'nullable|string|max:500',
+            'property_url'   => 'nullable|url|max:1000',
+            'property_price' => 'nullable|string|max:100',
+            'pdf_url'        => 'required|url|max:1000',
+            'recaptchaToken' => 'nullable|string',
+        ]);
+
+        $client = $this->subscriptionService->findClientByDomain($request->domain);
+        if (!$client) {
+            return response()->json(['success' => false, 'error' => 'Unknown domain'], 404);
+        }
+
+        $widgetConfig = $client->widget_config ?? [];
+        if (empty($widgetConfig['pdfLeadCapture'])) {
+            return response()->json([
+                'success' => false,
+                'error'   => 'PDF lead capture is not enabled for this client.',
+            ], 403);
+        }
+
+        $recaptchaSecretKey = $widgetConfig['recaptchaSecretKey'] ?? '';
+        $recaptchaSiteKey   = $widgetConfig['recaptchaSiteKey'] ?? '';
+        if (!empty($recaptchaSecretKey) && !empty($recaptchaSiteKey)) {
+            $recaptchaToken = $request->input('recaptchaToken', '');
+            if (empty($recaptchaToken)) {
+                return response()->json(['success' => false, 'error' => 'Please complete the reCAPTCHA verification.'], 400);
+            }
+            $verifyResponse = Http::asForm()->post('https://www.google.com/recaptcha/api/siteverify', [
+                'secret'   => $recaptchaSecretKey,
+                'response' => $recaptchaToken,
+                'remoteip' => $request->ip(),
+            ]);
+            if (!($verifyResponse->json()['success'] ?? false)) {
+                return response()->json(['success' => false, 'error' => 'reCAPTCHA verification failed.'], 400);
+            }
+        }
+
+        $nameParts = explode(' ', $request->name, 2);
+        $firstName = $nameParts[0];
+        $lastName  = $nameParts[1] ?? '';
+
+        $contact = Contact::updateOrCreate(
+            ['client_id' => $client->id, 'email' => $request->email],
+            [
+                'first_name'    => $firstName,
+                'last_name'     => $lastName,
+                'phone'         => $request->phone,
+                'status'        => 'subscribed',
+                'source'        => 'widget_pdf_request',
+                'tags'          => json_encode(array_filter([
+                    'widget-pdf-request',
+                    $request->property_ref ? 'property-' . $request->property_ref : null,
+                ])),
+                'custom_fields' => json_encode([
+                    'last_pdf_property'  => $request->property_ref,
+                    'last_pdf_title'     => $request->property_title,
+                    'last_pdf_date'      => now()->toISOString(),
+                ]),
+            ]
+        );
+
+        $inquiry = Inquiry::create([
+            'client_id'      => $client->id,
+            'contact_id'     => $contact->id,
+            'name'           => $request->name,
+            'email'          => $request->email,
+            'phone'          => $request->phone,
+            'message'        => 'PDF brochure requested',
+            'property_ref'   => $request->property_ref,
+            'property_title' => $request->property_title,
+            'property_url'   => $request->property_url,
+            'property_price' => $request->property_price,
+            'pdf_url'        => $request->pdf_url,
+            'status'         => 'new',
+            'source'         => 'widget',
+            'type'           => 'pdf_request',
+            'ip_address'     => $request->ip(),
+            'user_agent'     => substr($request->userAgent() ?? '', 0, 500),
+        ]);
+
+        $list = ContactList::firstOrCreate(
+            ['client_id' => $client->id, 'name' => 'Widget PDF Requests'],
+            ['type' => 'static', 'description' => 'Contacts captured from widget PDF download form']
+        );
+        $contact->lists()->syncWithoutDetaching([$list->id => ['client_id' => $client->id]]);
+
+        $signedUrl = URL::temporarySignedRoute(
+            'widget.pdf.download',
+            now()->addHours(24),
+            ['inquiry' => $inquiry->id]
+        );
+
+        $emailSent = $this->sendPdfLinkEmail($client, $request, $signedUrl);
+        if (!$emailSent) {
+            Log::error("Failed to send PDF link email for {$client->domain}", ['inquiry_id' => $inquiry->id]);
+        }
+
+        $this->sendPdfRequestOwnerNotification($client, $request);
+
+        return response()->json([
+            'success'    => true,
+            'inquiry_id' => $inquiry->id,
+            'contact_id' => $contact->id,
+            'email_sent' => $emailSent,
+        ]);
+    }
+
+    public function downloadPdf(Request $request, int $inquiry): RedirectResponse
+    {
+        $row = Inquiry::withoutGlobalScopes()->where('id', $inquiry)->where('type', 'pdf_request')->first();
+        if (!$row || empty($row->pdf_url)) {
+            abort(404, 'PDF not found');
+        }
+
+        Log::info("PDF signed URL redirected", [
+            'inquiry_id' => $row->id,
+            'client_id'  => $row->client_id,
+            'ip'         => $request->ip(),
+        ]);
+
+        return redirect()->away($row->pdf_url);
+    }
+
+    protected function sendPdfLinkEmail(Client $client, Request $request, string $signedUrl): bool
+    {
+        $widgetConfig = $client->widget_config ?? [];
+        $branding = $widgetConfig['branding'] ?? [];
+        $companyName = $branding['companyName'] ?? $client->company_name ?? 'Property Widget';
+        $primaryColor = $branding['primaryColor'] ?? '#667eea';
+        $emailHeaderColor = $branding['emailHeaderColor'] ?? $primaryColor;
+        $logoUrl = $branding['logoUrl'] ?? '';
+        $websiteUrl = $branding['websiteUrl'] ?? '';
+
+        $account = $this->resolveInquirySmtpAccount($client);
+        [$fromAddress, $fromName] = $this->resolveFromHeader($account, $branding, $companyName);
+
+        $labels = $this->pdfEmailLabels($widgetConfig, $request->input('language'));
+
+        $propertyTitle = $request->input('property_title', 'Property');
+        $propertyRef   = $request->input('property_ref', '');
+        $subject       = $labels['subject'] . ': ' . $propertyTitle . ($propertyRef ? " (Ref: {$propertyRef})" : '');
+        $userName      = $request->input('name', '');
+        $userEmail     = $request->input('email');
+
+        try {
+            $emailHtml = $this->buildPdfLinkEmailHtml([
+                'name'             => $userName,
+                'propertyTitle'    => $propertyTitle,
+                'propertyRef'      => $propertyRef,
+                'downloadUrl'      => $signedUrl,
+                'companyName'      => $companyName,
+                'primaryColor'     => $primaryColor,
+                'emailHeaderColor' => $emailHeaderColor,
+                'logoUrl'          => $logoUrl,
+                'websiteUrl'       => $websiteUrl,
+                'labels'           => $labels,
+            ]);
+
+            $closure = function ($mail) use ($userEmail, $userName, $subject, $fromAddress, $fromName) {
+                $mail->from($fromAddress, $fromName)
+                     ->to($userEmail, $userName)
+                     ->subject($subject);
+            };
+
+            $this->sendWithFallback($client, $account, $emailHtml, $closure);
+            return true;
+        } catch (\Exception $e) {
+            Log::error("Failed to send PDF link email", [
+                'error' => $e->getMessage(),
+                'smtp_account_id' => $account?->id,
+            ]);
+            return false;
+        }
+    }
+
+    protected function sendPdfRequestOwnerNotification(Client $client, Request $request): bool
+    {
+        $ownerEmail = $client->owner_email;
+        if (empty($ownerEmail)) {
+            return false;
+        }
+
+        $widgetConfig = $client->widget_config ?? [];
+        $branding = $widgetConfig['branding'] ?? [];
+        $companyName = $branding['companyName'] ?? $client->company_name ?? 'Property Widget';
+        $primaryColor = $branding['primaryColor'] ?? '#667eea';
+        $emailHeaderColor = $branding['emailHeaderColor'] ?? $primaryColor;
+
+        $account = $this->resolveInquirySmtpAccount($client);
+        [$fromAddress, $fromName] = $this->resolveFromHeader($account, $branding, $companyName);
+
+        $propertyTitle = $request->input('property_title', 'Property');
+        $propertyRef   = $request->input('property_ref', '');
+        $subject       = "New PDF Request: {$propertyTitle}" . ($propertyRef ? " (Ref: {$propertyRef})" : '');
+
+        try {
+            $emailHtml = $this->buildInquiryEmailHtml([
+                'name'             => $request->input('name'),
+                'email'            => $request->input('email'),
+                'phone'            => $request->input('phone', ''),
+                'message'          => 'PDF brochure requested by visitor.',
+                'propertyRef'      => $propertyRef,
+                'propertyTitle'    => $propertyTitle,
+                'propertyUrl'      => $request->input('property_url', ''),
+                'propertyPrice'    => $request->input('property_price', ''),
+                'companyName'      => $companyName,
+                'primaryColor'     => $primaryColor,
+                'emailHeaderColor' => $emailHeaderColor,
+                'logoUrl'          => $branding['logoUrl'] ?? '',
+                'websiteUrl'       => $branding['websiteUrl'] ?? '',
+            ]);
+
+            $closure = function ($mail) use ($ownerEmail, $request, $subject, $fromAddress, $fromName) {
+                $mail->from($fromAddress, $fromName)
+                     ->to($ownerEmail)
+                     ->replyTo($request->input('email'), $request->input('name'))
+                     ->subject($subject);
+            };
+
+            $this->sendWithFallback($client, $account, $emailHtml, $closure);
+            return true;
+        } catch (\Exception $e) {
+            Log::error("Failed to send PDF owner notification", ['error' => $e->getMessage()]);
+            return false;
+        }
+    }
+
+    protected function pdfEmailLabels(array $widgetConfig, ?string $language): array
+    {
+        $overrides = $widgetConfig['labelOverrides'][$language ?? 'en_US'] ?? [];
+
+        return [
+            'subject' => $overrides['pdf_lead_email_subject']     ?? 'Your requested brochure',
+            'intro'   => $overrides['pdf_lead_email_intro']       ?? 'Thanks for your interest. Click the button below to download the brochure:',
+            'button'  => $overrides['pdf_lead_email_button']      ?? 'Download Brochure',
+            'expiry'  => $overrides['pdf_lead_email_expiry_note'] ?? 'This link will expire in 24 hours for security.',
+        ];
+    }
+
+    protected function buildPdfLinkEmailHtml(array $data): string
+    {
+        $name             = e($data['name']);
+        $propertyTitle    = e($data['propertyTitle']);
+        $propertyRef      = e($data['propertyRef']);
+        $downloadUrl      = e($data['downloadUrl']);
+        $companyName      = e($data['companyName']);
+        $primaryColor     = $data['primaryColor'];
+        $emailHeaderColor = $data['emailHeaderColor'];
+        $logoUrl          = $data['logoUrl'];
+        $websiteUrl       = $data['websiteUrl'];
+        $labels           = $data['labels'];
+
+        $intro  = e($labels['intro']);
+        $button = e($labels['button']);
+        $expiry = e($labels['expiry']);
+
+        $logoHtml = $logoUrl
+            ? "<img src=\"{$logoUrl}\" alt=\"{$companyName}\" style=\"max-width:180px;max-height:60px;margin-bottom:15px;display:block;margin-left:auto;margin-right:auto;\">"
+            : ($companyName ? "<p style=\"margin:0 0 5px;font-size:14px;color:#ffffff;\">{$companyName}</p>" : '');
+
+        $refHtml = $propertyRef
+            ? "<p style=\"margin:0 0 8px;font-size:14px;color:#666;\">Reference: {$propertyRef}</p>"
+            : '';
+
+        $displayWebsiteUrl = $websiteUrl ? preg_replace('/^https?:\/\//', '', $websiteUrl) : '';
+        $websiteLinkUrl    = $websiteUrl ?: '#';
+
+        return <<<HTML
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin:0;padding:0;font-family:Arial,sans-serif;line-height:1.6;color:#333333;background-color:#f4f4f4;">
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f4f4f4;">
+        <tr>
+            <td align="center" style="padding:20px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;background-color:#ffffff;">
+                    <tr>
+                        <td bgcolor="{$emailHeaderColor}" style="background-color:{$emailHeaderColor};padding:30px 20px;text-align:center;">
+                            {$logoHtml}
+                            <h2 style="margin:0;color:#ffffff;font-size:22px;font-family:Arial,sans-serif;">{$propertyTitle}</h2>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:30px 20px;">
+                            <p style="margin:0 0 16px;font-size:16px;color:#333;">Hi {$name},</p>
+                            <p style="margin:0 0 20px;font-size:14px;color:#555;">{$intro}</p>
+                            {$refHtml}
+                            <table role="presentation" cellpadding="0" cellspacing="0" style="margin:20px auto;">
+                                <tr>
+                                    <td bgcolor="{$primaryColor}" style="background-color:{$primaryColor};border-radius:5px;">
+                                        <a href="{$downloadUrl}" style="display:inline-block;padding:14px 28px;color:#ffffff;text-decoration:none;font-size:15px;font-weight:bold;">{$button}</a>
+                                    </td>
+                                </tr>
+                            </table>
+                            <p style="margin:20px 0 0;font-size:12px;color:#999;text-align:center;">{$expiry}</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td bgcolor="#f0f0f0" style="background-color:#f0f0f0;padding:20px;text-align:center;font-size:12px;color:#777777;">
+                            {$companyName}<br>
+                            <a href="{$websiteLinkUrl}" style="color:{$primaryColor};">{$displayWebsiteUrl}</a>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>
+HTML;
     }
 
     /**

@@ -305,6 +305,7 @@ class WidgetDashboardController extends Controller
             'enableMapView' => 'nullable',
             'enableCurrencyConverter' => 'nullable',
             'enableWishlist' => 'nullable',
+            'pdfLeadCapture' => 'nullable',
             'baseCurrency' => 'nullable|string|max:3',
             'availableCurrencies' => 'nullable|array',
             'availableCurrencies.*' => 'string|max:3',
@@ -329,6 +330,7 @@ class WidgetDashboardController extends Controller
         $config['enableMapView'] = $request->boolean('enableMapView');
         $config['enableCurrencyConverter'] = $request->boolean('enableCurrencyConverter');
         $config['enableWishlist'] = $request->boolean('enableWishlist');
+        $config['pdfLeadCapture'] = $request->boolean('pdfLeadCapture');
 
         // Currency settings
         $config['baseCurrency'] = $request->input('baseCurrency', 'EUR');

@@ -738,6 +738,24 @@
                             (separate from this form because it manages its own records).
                         </div>
 
+                        <div class="mb-3">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                       id="wc_pdfLeadCapture" name="wc_pdfLeadCapture" value="1"
+                                       @checked(old('wc_pdfLeadCapture', !empty($wc['pdfLeadCapture'])))>
+                                <label class="form-check-label" for="wc_pdfLeadCapture">
+                                    <strong>Gate PDF downloads behind lead-capture form</strong>
+                                </label>
+                            </div>
+                            <div class="form-text">
+                                When enabled, clicking "Download PDF" on a property opens a lead-capture
+                                popup asking for name / email / phone. The visitor receives a signed
+                                24-hour download link by email, and the contact is stored under the
+                                <em>Widget PDF Requests</em> list with type <code>pdf_request</code>.
+                                When disabled, the button downloads the PDF directly.
+                            </div>
+                        </div>
+
                         {{-- Customization Options --}}
                         <h6 class="fw-bold mb-3 pt-3 border-top"><i class="bi bi-sliders2 me-2 text-muted"></i>Customization</h6>
 

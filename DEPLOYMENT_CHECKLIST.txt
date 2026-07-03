@@ -1,0 +1,82 @@
+==============================================
+SMART PROPERTY WIDGET - DEPLOYMENT CHECKLIST
+Date: March 10, 2026
+==============================================
+
+CHANGES BEING DEPLOYED:
+1. Custom grouping order fix (up/down buttons now work)
+2. Location hierarchy types (parent/child dropdown config)
+3. Property Type and Feature grouping support in display preferences
+4. Owner email integration (already working, included in package)
+5. PDF analytics tracking (already working in frontend)
+
+==============================================
+FILES TO UPLOAD VIA FTP/SFTP
+==============================================
+
+CONTROLLERS (4 files):
+----------------------
+app/Http/Controllers/Admin/FeatureGroupingController.php
+app/Http/Controllers/Admin/PropertyTypeGroupingController.php
+app/Http/Controllers/Admin/WidgetClientController.php
+app/Http/Controllers/Api/WidgetProxyController.php
+
+MODELS (1 file):
+----------------
+app/Models/Client.php
+
+SERVICES (1 file):
+------------------
+app/Services/WidgetSubscriptionService.php
+
+VIEWS (8 files):
+----------------
+resources/views/admin/widget-clients/_feature-group-item.blade.php
+resources/views/admin/widget-clients/_location-group-item.blade.php
+resources/views/admin/widget-clients/_property-type-group-item.blade.php
+resources/views/admin/widget-clients/display-preferences.blade.php
+resources/views/admin/widget-clients/edit.blade.php
+resources/views/admin/widget-clients/feature-grouping.blade.php
+resources/views/admin/widget-clients/location-grouping.blade.php
+resources/views/admin/widget-clients/property-type-grouping.blade.php
+
+ROUTES (1 file):
+----------------
+routes/web.php
+
+MIGRATION (1 file):
+-------------------
+database/migrations/2026_03_10_000001_add_location_hierarchy_types_to_clients.php
+
+DEPLOYMENT SCRIPT (1 file):
+---------------------------
+public/deploy-location-hierarchy.php
+
+==============================================
+TOTAL: 17 files to upload
+==============================================
+
+DEPLOYMENT STEPS:
+=================
+
+STEP 1: Upload all 17 files to your server
+         (maintain the same folder structure)
+
+STEP 2: Run the migration
+         Visit: https://YOUR-DOMAIN/deploy-location-hierarchy.php?token=loc2026
+
+STEP 3: Clear Laravel cache
+         Visit: https://YOUR-DOMAIN/clear-cache.php?token=clear2026
+         (or SSH and run: php artisan cache:clear)
+
+STEP 4: Test the changes
+         - Edit any widget client
+         - Check Location Hierarchy Types section
+         - Go to Manage Locations and try reordering custom groups
+
+STEP 5: Delete deployment scripts (IMPORTANT - Security!)
+         - Delete public/deploy-location-hierarchy.php
+         - Delete public/clear-cache.php
+         - Delete any debug-*.php files
+
+==============================================

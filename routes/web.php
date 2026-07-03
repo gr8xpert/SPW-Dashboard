@@ -44,6 +44,7 @@ use App\Http\Controllers\Webmaster\TimesheetController;
 use App\Http\Controllers\Api\N8nCallbackController;
 use App\Http\Controllers\Api\TrackingController;
 use App\Http\Controllers\Api\UnsubscribeController;
+use App\Http\Controllers\Api\WidgetInquiryController;
 use App\Models\KnowledgeArticle;
 use Illuminate\Support\Facades\Route;
 
@@ -52,6 +53,10 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', function () {
     return redirect()->route('login');
 });
+
+Route::get('/widget/pdf-download/{inquiry}', [WidgetInquiryController::class, 'downloadPdf'])
+    ->name('widget.pdf.download')
+    ->middleware('signed');
 
 // Cron scheduler endpoint (for Plesk "Fetch a URL" scheduled tasks)
 // SECURITY: Token MUST be set in .env as APP_CRON_TOKEN - no default fallback

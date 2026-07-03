@@ -65,6 +65,17 @@
                     </div>
                     <div class="form-text">Let visitors save properties to a wishlist</div>
                 </div>
+                <div class="col-md-4">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="pdfLeadCapture" name="pdfLeadCapture"
+                               value="1" @checked(old('pdfLeadCapture', !empty($config['pdfLeadCapture'])))>
+                        <label class="form-check-label fw-medium" for="pdfLeadCapture">Gate PDF Downloads</label>
+                    </div>
+                    <div class="form-text">
+                        Require name/email/phone before releasing brochures.
+                        Visitor receives a signed 24-hour download link by email.
+                    </div>
+                </div>
             </div>
         </div>
     </div>

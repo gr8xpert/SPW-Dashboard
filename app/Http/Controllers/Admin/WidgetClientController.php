@@ -106,6 +106,7 @@ class WidgetClientController extends Controller
             'wc_emailHeaderColor'      => ['nullable', 'regex:/^#[0-9a-fA-F]{6}$/'],
             'wc_inquiryFromName'       => 'nullable|string|max:100',
             'wc_inquiryCcEmails'       => 'nullable|string|max:1000',
+            'wc_pdfLeadCapture'        => 'nullable',
             'wc_extraJson'             => 'nullable|json',
         ]);
 
@@ -146,6 +147,8 @@ class WidgetClientController extends Controller
         if (!empty($ccEmails)) {
             $widgetConfig['inquiryCcEmails'] = $ccEmails;
         }
+
+        $widgetConfig['pdfLeadCapture'] = $request->boolean('wc_pdfLeadCapture');
 
         // Handle reCAPTCHA keys - only save if filled, remove if explicitly cleared
         $siteKey = trim($request->input('wc_recaptchaSiteKey', ''));

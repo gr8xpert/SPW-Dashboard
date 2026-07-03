@@ -32,6 +32,8 @@ Route::middleware(['throttle:widget-public', 'widget.cors'])->prefix('v1/widget'
         ->name('activate-license');
     Route::post('/capture-inquiry', [WidgetInquiryController::class, 'captureInquiry'])
         ->name('capture-inquiry');
+    Route::post('/capture-pdf-lead', [WidgetInquiryController::class, 'capturePdfLead'])
+        ->name('capture-pdf-lead');
     Route::post('/analytics', [WidgetAnalyticsController::class, 'store'])
         ->name('analytics');
 
